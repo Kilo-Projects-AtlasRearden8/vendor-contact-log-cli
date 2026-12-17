@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from vendor_log import DEFAULT_STORAGE, ValidationError, VendorLog, validate_vendor
+from vendor_log import DEFAULT_STORAGE, DuplicateVendorError, ValidationError, VendorLog, validate_vendor
 
 
 @pytest.fixture
@@ -161,3 +161,42 @@ def test_storage_file_created_on_add(tmp_path):
     with open(path, encoding="utf-8") as handle:
         data = json.load(handle)
     assert data[0]["name"] == "n"
+
+
+def test_add_blocks_duplicate_name(log):
+    log.add({"name": "Acme Printing", "contact": "c@e.com", "services": "flyers", "rating": 5})
+    with pytest.raises(DuplicateVendorError):
+        log.add({"name": "acme printing", "contact": "other@e.com", "services": "prints", "rating": 3})
+    assert len(log.list()) == 1
+
+
+def test_edit_updates_provided_fields_only(log):
+    log.add({"name": "Acme Printing", "contact": "c@e.com", "services": "flyers", "last_invoice": "2026-11-01", "rating": 5})
+    vendor = log.edit("Acme Printing", {"contact": "new@e.com", "rating": 4})
+    assert vendor["contact"] == "new@e.com"
+    assert vendor["rating"] == 4
+    assert vendor["services"] == "flyers"
+    assert vendor["last_invoice"] == "2026-11-01"
+
+
+def test_edit_case_insensitive(log):
+    log.add({"name": "Acme Printing", "contact": "c@e.com", "services": "flyers", "rating": 5})
+    vendor = log.edit("acme printing", {"rating": 1})
+    assert vendor["rating"] == 1
+
+
+def test_edit_unknown_vendor_rejected(log):
+    with pytest.raises(ValidationError):
+        log.edit("Nobody", {"rating": 3})
+
+
+def test_edit_invalid_rating_rejected(log):
+    log.add({"name": "Acme Printing", "contact": "c@e.com", "services": "flyers", "rating": 5})
+    with pytest.raises(ValidationError):
+        log.edit("Acme Printing", {"rating": 9})
+
+
+def test_edit_empty_contact_rejected(log):
+    log.add({"name": "Acme Printing", "contact": "c@e.com", "services": "flyers", "rating": 5})
+    with pytest.raises(ValidationError):
+        log.edit("Acme Printing", {"contact": ""})

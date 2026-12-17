@@ -26,6 +26,48 @@ class ValidationError(ValueError):
     """Raised when a vendor entry fails validation."""
 
 
+class DuplicateVendorError(ValidationError):
+    """Raised when adding a vendor whose name already exists."""
+
+
+def validate_partial(fields: dict[str, Any]) -> None:
+    """Validate only the fields present in an edit payload."""
+
+    if "name" in fields:
+        name = fields["name"]
+        if not isinstance(name, str) or not name.strip():
+            raise ValidationError("name must be non-empty")
+
+    if "contact" in fields:
+        contact = fields["contact"]
+        if not isinstance(contact, str) or not contact.strip():
+            raise ValidationError("contact must be non-empty")
+
+    if "services" in fields:
+        services = fields["services"]
+        if not isinstance(services, str) or not services.strip():
+            raise ValidationError("services must be non-empty")
+
+    if "last_invoice" in fields:
+        last_invoice = fields["last_invoice"]
+        if last_invoice is not None and last_invoice != "":
+            if not isinstance(last_invoice, str):
+                raise ValidationError("last_invoice must be a date string (YYYY-MM-DD)")
+            try:
+                date.fromisoformat(last_invoice)
+            except ValueError as exc:
+                raise ValidationError("last_invoice must be a date string (YYYY-MM-DD)") from exc
+
+    if "rating" in fields:
+        rating = fields["rating"]
+        if rating is None or rating == "":
+            raise ValidationError("rating must be an integer from 1 to 5")
+        if isinstance(rating, bool) or not isinstance(rating, int):
+            raise ValidationError("rating must be an integer from 1 to 5")
+        if rating < 1 or rating > 5:
+            raise ValidationError("rating must be an integer from 1 to 5")
+
+
 def validate_vendor(entry: dict[str, Any]) -> None:
     """Validate a vendor entry. Raises ValidationError on failure."""
 
@@ -92,10 +134,43 @@ class VendorLog:
             json.dump(self.vendors, handle, indent=2)
 
     def add(self, entry: dict[str, Any]) -> dict[str, Any]:
-        """Validate, normalize, store, and persist a vendor entry."""
+        """Validate, normalize, store, and persist a vendor entry.
+
+        Blocks duplicate vendor names (case-insensitive) so the log stays
+        clean and easy to search.
+        """
         validate_vendor(entry)
+        name = entry["name"].strip()
+        for vendor in self.vendors:
+            if vendor["name"].lower() == name.lower():
+                raise DuplicateVendorError(
+                    f"vendor already exists: {name}. Use edit to update it."
+                )
         vendor = normalize(entry)
         self.vendors.append(vendor)
+        self.save()
+        return vendor
+
+    def edit(self, name: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """Update fields on an existing vendor by name (case-insensitive).
+
+        Only provided fields are changed. Validates each provided field.
+        Returns the updated vendor.
+        """
+        validate_partial(fields)
+        vendor = self.find(name)
+        if vendor is None:
+            raise ValidationError(f"vendor not found: {name}")
+
+        vendor["name"] = fields.get("name", vendor["name"]).strip()
+        vendor["contact"] = fields.get("contact", vendor["contact"]).strip()
+        vendor["services"] = fields.get("services", vendor["services"]).strip()
+        last_invoice = fields.get("last_invoice")
+        if last_invoice is not None:
+            vendor["last_invoice"] = last_invoice.strip()
+        if "rating" in fields:
+            vendor["rating"] = int(fields["rating"])
+
         self.save()
         return vendor
 
@@ -153,6 +228,13 @@ def build_parser() -> argparse.ArgumentParser:
     rem_p = sub.add_parser("remove", help="Remove a vendor by name")
     rem_p.add_argument("--name", required=True)
 
+    edit_p = sub.add_parser("edit", help="Update fields on an existing vendor")
+    edit_p.add_argument("--name", required=True)
+    edit_p.add_argument("--contact")
+    edit_p.add_argument("--services")
+    edit_p.add_argument("--last-invoice", default=None, dest="last_invoice")
+    edit_p.add_argument("--rating", type=int, default=None)
+
     exp_p = sub.add_parser("export", help="Export vendors to CSV")
     exp_p.add_argument("--out", required=True)
 
@@ -205,6 +287,27 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(f"vendor not found: {args.name}", file=sys.stderr)
         return 1
+
+    if args.command == "edit":
+        fields: dict[str, Any] = {}
+        if args.contact is not None:
+            fields["contact"] = args.contact
+        if args.services is not None:
+            fields["services"] = args.services
+        if args.last_invoice is not None:
+            fields["last_invoice"] = args.last_invoice
+        if args.rating is not None:
+            fields["rating"] = args.rating
+        if not fields:
+            print("error: nothing to edit (provide at least one field)", file=sys.stderr)
+            return 1
+        try:
+            vendor = log.edit(args.name, fields)
+        except (ValidationError, DuplicateVendorError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(f"updated: {vendor['name']}")
+        return 0
 
     if args.command == "export":
         log.export_csv(args.out)
